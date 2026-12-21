@@ -19,7 +19,7 @@ The configured subsystem hosts are core1, core2, edcb, core4, fm, scim, ftm, fam
 
 ## Local setup
 
-1. Copy .env.example to .env, set strong distinct database passwords, and create the two RSA key files listed there. Local Compose publishes the gateway at `http://localhost:8080` and resolves Core2’s Herd host `core2.test` through the host gateway. The local HTTP upstream is accepted only when `APP_ENV=local` and only for Core2 at `core2.test`. In PowerShell, use:
+1. Copy .env.example to .env, set strong distinct database passwords, and create the two RSA key files listed there. Local Compose publishes the gateway at `http://ismers-api-gateway.test:8080` and resolves Core2’s Herd host `core2.test` through the host gateway. The local HTTP upstream is accepted only when `APP_ENV=local` and only for Core2 at `core2.test`. In PowerShell, use:
 
    ~~~powershell
    New-Item -ItemType Directory -Force secrets | Out-Null
