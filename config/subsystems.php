@@ -17,6 +17,8 @@ $hosts = [
 
 foreach ($hosts as $name => &$config) {
     $config['host'] = $name . '.' . $domain;
+    $baseUrlVariable = strtoupper($name) . '_API_BASE_URL';
+    $config['base_url'] = rtrim((string) (getenv($baseUrlVariable) ?: 'https://' . $config['host']), '/');
 }
 unset($config);
 

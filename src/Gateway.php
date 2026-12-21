@@ -57,7 +57,7 @@ final class Gateway
                 return;
             }
             if ($method === 'GET' && $path === '/v1/metrics/catalog') {
-                $this->proxy('GET', $this->biasUrl('/api/v1/public/metrics'), null, false);
+                $this->proxy('GET', $this->baseUrl('bias') . '/api/v1/public/metrics', null, false);
                 return;
             }
 
@@ -83,7 +83,7 @@ final class Gateway
                 throw new GatewayException('This subsystem route is staged and unavailable.', 503, 'route_staged');
             }
             $this->verifyRequest($audience, $scope);
-            $baseUrl = $audience === 'core2' ? $this->core2BaseUrl() : $this->biasBaseUrl();
+            $baseUrl = $this->baseUrl($audience);
             $this->proxy($method, $baseUrl . $upstreamPath, $audience, true);
         } catch (GatewayException $exception) {
             $this->error($exception->status, $exception->errorCode, $exception->getMessage());
@@ -147,6 +147,15 @@ final class Gateway
     private function proxy(string $method, string $url, ?string $audience, bool $forwardAuthorization): void
     {
         if (!function_exists('curl_init')) throw new GatewayException('The gateway HTTP client is unavailable.', 503, 'upstream_unavailable');
+        $parts = parse_url($url);
+        $scheme = strtolower((string) ($parts['scheme'] ?? ''));
+        $host = strtolower((string) ($parts['host'] ?? ''));
+        $protocol = CURLPROTO_HTTPS;
+        if ($scheme === 'http' && strtolower((string) (getenv('APP_ENV') ?: 'production')) === 'local' && $audience === 'core2' && $host === 'core2.test') {
+            $protocol = CURLPROTO_HTTP;
+        } elseif ($scheme !== 'https') {
+            throw new GatewayException('Only HTTPS upstreams are allowed outside the local Core2 .test route.', 503, 'invalid_upstream');
+        }
         $query = [];
         foreach (['cursor', 'limit', 'start_date', 'end_date', 'kpi_id', 'kpi_code'] as $key) {
             if (isset($_GET[$key]) && is_scalar($_GET[$key])) $query[$key] = (string) $_GET[$key];
@@ -162,8 +171,8 @@ final class Gateway
             CURLOPT_CONNECTTIMEOUT => 5,
             CURLOPT_TIMEOUT => 25,
             CURLOPT_FOLLOWLOCATION => false,
-            CURLOPT_PROTOCOLS => CURLPROTO_HTTPS,
-            CURLOPT_REDIR_PROTOCOLS => CURLPROTO_HTTPS,
+            CURLOPT_PROTOCOLS => $protocol,
+            CURLOPT_REDIR_PROTOCOLS => $protocol,
             CURLOPT_SSL_VERIFYPEER => true,
             CURLOPT_SSL_VERIFYHOST => 2,
             CURLOPT_HTTPHEADER => $headers,
@@ -206,19 +215,9 @@ final class Gateway
         header('Access-Control-Expose-Headers: X-Request-Id');
     }
 
-    private function core2BaseUrl(): string
+    private function baseUrl(string $subsystem): string
     {
-        return rtrim(getenv('CORE2_API_BASE_URL') ?: 'https://core2.greatsolomonmpservices.com', '/');
-    }
-
-    private function biasBaseUrl(): string
-    {
-        return rtrim(getenv('BIAS_API_BASE_URL') ?: 'https://bias.greatsolomonmpservices.com', '/');
-    }
-
-    private function biasUrl(string $path): string
-    {
-        return $this->biasBaseUrl() . $path;
+        return rtrim((string) ($this->subsystems[$subsystem]['base_url'] ?? ''), '/');
     }
 
     private function json(array $data, int $status = 200): void

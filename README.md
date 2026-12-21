@@ -19,7 +19,7 @@ The configured subsystem hosts are core1, core2, edcb, core4, fm, scim, ftm, fam
 
 ## Local setup
 
-1. Copy .env.example to .env, set strong distinct database passwords, and create the two RSA key files listed there. In PowerShell, use:
+1. Copy .env.example to .env, set strong distinct database passwords, and create the two RSA key files listed there. Local Compose publishes the gateway at `http://localhost:8080` and resolves Core2’s Herd host `core2.test` through the host gateway. The local HTTP upstream is accepted only when `APP_ENV=local` and only for Core2 at `core2.test`. In PowerShell, use:
 
    ~~~powershell
    New-Item -ItemType Directory -Force secrets | Out-Null
@@ -49,6 +49,7 @@ Access tokens last ten minutes by default and can be configured up to fifteen mi
 
 ## Deployment notes
 
+- Copy `.env.production.example` to the deployment environment file and supply real secrets through the deployment secret store. It lists all ten production subsystem URLs; staged routes remain disabled until their owners meet the security requirements.
 - Terminate TLS at the production reverse proxy and route only api.greatsolomonmpservices.com to this service.
 - Put the gateway signing private key in the host’s secret store. Configure Core2 and BI with only the public key and issuer URL.
 - Keep upstream URLs fixed in environment configuration. Proxy routes are an explicit allowlist and redirects are disabled.
