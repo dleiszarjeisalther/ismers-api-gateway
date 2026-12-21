@@ -1,0 +1,8 @@
+.env
+/vendor/
+/secrets/
+/storage/
+/coverage/
+/composer.lock.tmp
+.phpunit.result.cache
+*.log

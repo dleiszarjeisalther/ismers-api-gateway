@@ -1,0 +1,54 @@
+services:
+  gateway:
+    build: .
+    restart: unless-stopped
+    ports:
+      - "${GATEWAY_PORT:-8080}:80"
+    environment:
+      APP_ENV: ${APP_ENV:-local}
+      APP_URL: ${APP_URL:-https://api.greatsolomonmpservices.com}
+      GATEWAY_ISSUER: ${GATEWAY_ISSUER:-https://api.greatsolomonmpservices.com}
+      GATEWAY_KEY_ID: ${GATEWAY_KEY_ID:-ismers-gateway-2026-01}
+      GATEWAY_TOKEN_TTL: ${GATEWAY_TOKEN_TTL:-600}
+      GATEWAY_JWT_PRIVATE_KEY_FILE: /run/secrets/gateway-jwt-private.pem
+      GATEWAY_JWT_PUBLIC_KEY_FILE: /run/secrets/gateway-jwt-public.pem
+      GATEWAY_CORS_ALLOWED_ORIGINS: ${GATEWAY_CORS_ALLOWED_ORIGINS:-}
+      DB_HOST: db
+      DB_PORT: 3306
+      DB_NAME: ${DB_NAME:-ismers_gateway}
+      DB_USER: ${DB_USER:-ismers_gateway}
+      DB_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD in .env}
+      CORE2_API_BASE_URL: ${CORE2_API_BASE_URL:-https://core2.greatsolomonmpservices.com}
+      BIAS_API_BASE_URL: ${BIAS_API_BASE_URL:-https://bias.greatsolomonmpservices.com}
+    secrets:
+      - gateway-jwt-private.pem
+      - gateway-jwt-public.pem
+    depends_on:
+      db:
+        condition: service_healthy
+
+  db:
+    image: mysql:8.4
+    restart: unless-stopped
+    environment:
+      MYSQL_DATABASE: ${DB_NAME:-ismers_gateway}
+      MYSQL_USER: ${DB_USER:-ismers_gateway}
+      MYSQL_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD in .env}
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?Set MYSQL_ROOT_PASSWORD in .env}
+    volumes:
+      - gateway_mysql:/var/lib/mysql
+      - ./database/schema.sql:/docker-entrypoint-initdb.d/001-schema.sql:ro
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-u", "root", "-p$${MYSQL_ROOT_PASSWORD}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  gateway_mysql:
+
+secrets:
+  gateway-jwt-private.pem:
+    file: ${GATEWAY_JWT_PRIVATE_KEY_FILE:?Set key file path in .env}
+  gateway-jwt-public.pem:
+    file: ${GATEWAY_JWT_PUBLIC_KEY_FILE:?Set key file path in .env}

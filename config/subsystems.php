@@ -1,0 +1,23 @@
+<?php
+declare(strict_types=1);
+
+$domain = getenv('SUBSYSTEM_BASE_DOMAIN') ?: 'greatsolomonmpservices.com';
+$hosts = [
+    'core1' => ['enabled' => false, 'requires_owner_security' => true],
+    'core2' => ['enabled' => true, 'requires_owner_security' => false],
+    'edcb' => ['enabled' => false, 'requires_owner_security' => true],
+    'core4' => ['enabled' => false, 'requires_owner_security' => true],
+    'fm' => ['enabled' => false, 'requires_owner_security' => true],
+    'scim' => ['enabled' => false, 'requires_owner_security' => true],
+    'ftm' => ['enabled' => false, 'requires_owner_security' => true],
+    'fam' => ['enabled' => false, 'requires_owner_security' => true],
+    'bias' => ['enabled' => true, 'requires_owner_security' => false],
+    'crm' => ['enabled' => false, 'requires_owner_security' => true],
+];
+
+foreach ($hosts as $name => &$config) {
+    $config['host'] = $name . '.' . $domain;
+}
+unset($config);
+
+return $hosts;
