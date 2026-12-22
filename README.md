@@ -1,6 +1,15 @@
 # ISMERS API Gateway
 
-Standalone PHP 8.2 service for scoped subsystem-to-subsystem API access. Its production URL is https://api.greatsolomonmpservices.com; the repository is local-only until a GitHub remote is requested.
+PHP 8.2+ gateway for approved service-to-service requests. The Docker image uses PHP 8.4. See the [container deployment guide](docker/README.md) for build checks and runtime configuration.
+
+| Environment | Gateway base URL |
+| --- | --- |
+| Local Herd / Compose | `http://ismers-api-gateway.test:8080` |
+| Production on HostForge | [https://gateway-gateway.hostforgeplatforms.com](https://gateway-gateway.hostforgeplatforms.com) |
+
+Use the production base URL with [GET /health](https://gateway-gateway.hostforgeplatforms.com/health), [GET /discovery](https://gateway-gateway.hostforgeplatforms.com/discovery), `POST /oauth/token` and the gateway paths below. Use HTTPS on the public URL without appending the container port or local port. Keep client credentials on the backend.
+
+The gateway URL tells clients where to send requests. The JWT issuer is a separate setting. Providers must verify the exact configured `GATEWAY_ISSUER` value. The code defaults to `https://api.greatsolomonmpservices.com`. Confirm the deployed issuer with the gateway owner before configuring a provider.
 
 ## Current routes
 
@@ -50,7 +59,7 @@ Access tokens last ten minutes by default and can be configured up to fifteen mi
 ## Deployment notes
 
 - Copy `.env.production.example` to the deployment environment file and supply real secrets through the deployment secret store. It lists all ten production subsystem URLs; staged routes remain disabled until their owners meet the security requirements.
-- Terminate TLS at the production reverse proxy and route only api.greatsolomonmpservices.com to this service.
+- Terminate HTTPS at HostForge and forward requests to the gateway container on port 80. Use `GET /health` for the hosting probe.
 - Put the gateway signing private key in the host’s secret store. Configure Core2 and BI with only the public key and issuer URL.
 - Keep upstream URLs fixed in environment configuration. Proxy routes are an explicit allowlist and redirects are disabled.
 - CORS is an exact-origin browser policy. The BI server-to-server connector does not rely on CORS.

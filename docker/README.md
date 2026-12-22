@@ -1,6 +1,24 @@
 # ISMERS gateway container
 
-Use the repository root as the Docker build context. The production image listens on **80**. Configure a hosting platform to build `Dockerfile`, forward traffic to port 80, terminate HTTPS and probe `GET /health`. Leave the start command empty so Apache starts in the foreground.
+Use the repository root as the Docker build context. Build `Dockerfile` and leave the start command empty so Apache starts in the foreground.
+
+## HostForge production
+
+| Setting | Value |
+| --- | --- |
+| Public gateway | [https://gateway-gateway.hostforgeplatforms.com](https://gateway-gateway.hostforgeplatforms.com) |
+| Internal HTTP port | `80` |
+| Health probe | `GET /health` returning HTTP 200 with `status` set to `ok` and `service` set to `ismers-api-gateway` |
+| Docker health check | Every 30 seconds, 5-second timeout, 10-second start period, 3 retries |
+
+Use the public HTTPS URL without a port suffix. Port 8080 is the default local Compose mapping. Configure any separate hosting probe to use the health path. Use these public, read-only checks after deployment.
+
+```sh
+curl -fsS https://gateway-gateway.hostforgeplatforms.com/health
+curl -fsS https://gateway-gateway.hostforgeplatforms.com/discovery
+```
+
+Compare the discovery response with the expected enabled contracts. Check the exact method, path, audience, scope and allowed query keys. A healthy process alone does not establish that a particular provider is enabled.
 
 ## Build and check
 
@@ -10,7 +28,7 @@ docker build --pull -t ismers-api-gateway:local .
 
 BuildKit reuses the PHP extension and Composer dependency layers. Changing a route does not repeat the dependency install. Keep the lock file in sync with dependency changes. Rebuild the image for source changes since OPcache timestamp checks are disabled.
 
-The build checks Apache syntax and runs HTTP tests on loopback with external networking disabled. These check health, discovery, a rejected OAuth grant and a missing nonpublic path. A successful build does not establish token issuance, database availability or provider connectivity.
+The build checks Apache syntax and runs [smoke tests](smoke.php) over isolated loopback. It expects `GET /health` to return 200, `POST /oauth/token` with an unsupported grant type to return 400 before any client lookup, and `GET /composer.json` to return 404. Check discovery separately after startup. A successful build does not establish token issuance, database availability or provider connectivity.
 
 ## Existing local Compose setup
 
