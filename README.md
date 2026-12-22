@@ -4,7 +4,9 @@ PHP 8.2+ gateway for approved service-to-service requests. The Docker image uses
 
 | Environment | Gateway base URL |
 | --- | --- |
-| Local Herd / Compose | `http://ismers-api-gateway.test:8080` |
+| Local Herd | `http://ismers-api-gateway.test` (port 80) |
+| Local Docker Compose | `http://ismers-api-gateway.test:8080` by default. Use the configured `GATEWAY_PORT` if overridden. |
+| Staging | Confirm the approved test URL with the maintainer. |
 | Production on HostForge | [https://gateway-gateway.hostforgeplatforms.com](https://gateway-gateway.hostforgeplatforms.com) |
 
 Use the production base URL with [GET /health](https://gateway-gateway.hostforgeplatforms.com/health), [GET /discovery](https://gateway-gateway.hostforgeplatforms.com/discovery), `POST /oauth/token` and the gateway paths below. Use HTTPS on the public URL without appending the container port or local port. Keep client credentials on the backend.
@@ -16,8 +18,8 @@ Provider teams can copy `gateway/TEAM_INTEGRATION_PROMPT.md` from the shared `is
 ## Route inventory
 
 - `GET /health` checks the process. `GET /discovery` reports public and protected routes, subsystem status and per-route contracts. Neither endpoint opens a database connection.
-- `GET /v1/metrics/catalog` forwards the public BIAS metric catalog with an optional `domain` filter. No bearer token is forwarded.
-- `POST /oauth/token` authenticates service clients. All business routes require a gateway-issued bearer token.
+- `GET /v1/metrics/catalog` forwards the public BIAS metric catalog with an optional `domain` filter. Call it without credentials. The gateway forwards no bearer token. Keep this public exception out of team route request JSON.
+- `POST /oauth/token` authenticates service clients. All routes in the following table require a gateway-issued bearer token.
 
 | Gateway method and path | Audience | Required scope |
 | --- | --- | --- |
@@ -31,7 +33,7 @@ Provider teams can copy `gateway/TEAM_INTEGRATION_PROMPT.md` from the shared `is
 
 ## Local setup
 
-1. Copy `.env.example` to `.env` on first setup. Set distinct database passwords and verify the local upstream URLs. Compose loads the file. For native PHP, inject the variables into the process and set the native database host, port and absolute key paths.
+1. Copy `.env.example` to `.env` on first setup. Set distinct database passwords and verify the local upstream URLs. The example assumes Compose. For Herd, set `APP_URL=http://ismers-api-gateway.test`, the native database host and port, and readable key paths. The HTTP entry point and client CLI load missing values from `.env` only when `DB_NAME` or `DB_USER` is absent from the process environment. Existing environment values take precedence.
 2. Create the signing keys once if they do not exist. Run these commands on a machine with OpenSSL.
 
    ```powershell
@@ -44,7 +46,7 @@ Provider teams can copy `gateway/TEAM_INTEGRATION_PROMPT.md` from the shared `is
    ```
 
 3. Mount only the public key in each provider. Set the exact same issuer on the gateway and providers. The default is `https://api.greatsolomonmpservices.com` even when the local gateway uses HTTP. Use separate key pairs for local and production.
-4. Start the services and check discovery.
+4. Check discovery for the runtime you use. For Herd, skip the Compose command and set `$gateway = 'http://ismers-api-gateway.test'`. For Compose, adjust the example port if you override `GATEWAY_PORT`.
 
    ```powershell
    docker compose up -d --build
@@ -69,6 +71,29 @@ Compose maps `core2.test` and `ismers-bi.test` to the host. Verify that the conf
 
 BIAS uses `https://ismers-bi.test` in the local example. The PHP runtime making the request must trust the local certificate issuer, including inside a container. Set PHP's `curl.cainfo` or install the development CA in the test runtime if needed. Keep certificate and hostname verification enabled. Check existing environment files before testing so local tokens and writes stay in the test environment.
 
+## JWT key configuration
+
+| Gateway runtime | Configuration |
+| --- | --- |
+| File keys | Set `GATEWAY_JWT_PRIVATE_KEY_FILE` and `GATEWAY_JWT_PUBLIC_KEY_FILE` to readable paths. Leave both inline PEM variables unset or empty. Compose mounts the files under `/run/secrets/`. |
+| Inline keys | Inject both `GATEWAY_JWT_PRIVATE_KEY_PEM` and `GATEWAY_JWT_PUBLIC_KEY_PEM` as complete PEM values through the runtime secret store. The gateway checks for a matching RSA pair of at least 2048 bits. |
+
+If either inline variable has a value, [TokenService](src/TokenService.php) requires the complete inline pair. A partial or invalid pair prevents signing and verification even when valid files exist. The supplied Compose configuration uses file mounts and does not pass inline PEM variables. Providers receive only the public key and issuer. Keep private keys and secret values out of documentation, logs and Git.
+
+## Rate limits
+
+[RateLimiter](src/RateLimiter.php) is enabled by default. Configure these values in the gateway process. The supplied Compose service does not pass through `RATE_LIMIT_*` settings from the host `.env`.
+
+| Traffic | Maximum | Window in seconds | Counter |
+| --- | --- | --- | --- |
+| Token attempts | `RATE_LIMIT_TOKEN_MAX=30` | `RATE_LIMIT_TOKEN_WINDOW=60` | Source IP, before grant validation |
+| Protected calls | `RATE_LIMIT_API_MAX=120` | `RATE_LIMIT_API_WINDOW=60` | Verified client ID (`sub`) across routes |
+| Public catalog | Same API maximum | Same API window | Source IP, separate from token attempts |
+
+Health, discovery and preflight are exempt. Check `RATE_LIMIT_ENABLED` and ensure the worker can write to `RATE_LIMIT_STORAGE_DIR` (default `ismers-gateway-ratelimit` under the system temp directory). Counters are file-based. Independent filesystems have separate counters. Leave `RATE_LIMIT_TRUST_PROXY` off unless a trusted proxy controls the first `X-Forwarded-For` address.
+
+The gateway reports `X-RateLimit-Limit`, `X-RateLimit-Remaining` and `X-RateLimit-Reset` (Unix timestamp) on limit checks. On `429 rate_limit_exceeded`, respect `Retry-After` in seconds. Provider 429 responses can lack that header. Use bounded backoff for safe retries and avoid automatic replays of writes.
+
 ## Service client administration
 
 ```text
@@ -81,10 +106,10 @@ Use `docker compose exec gateway` before each command for Compose. Creation requ
 
 ## Register a provider
 
-1. Review the provider's handoff in its `teamNN/` folder, including approved client IDs, minimum fields, exact paths, limits and direct-provider authorization tests. Keep an unverified provider staged.
+1. Use the shared `gateway/GATEWAY_MAINTAINER_PROMPT.md` to review the provider's handoff and proposed `teamNN/gateway-routes.json`. Compare the exact method and path against the registry even if no request file exists. Never import submissions at runtime or infer removal from absence. Check approved client IDs, minimum fields, limits and direct-provider authorization tests. Keep an unverified provider staged.
 2. Configure the server-side `<AUDIENCE>_API_BASE_URL` and verify its certificate. Never accept a target URL, host or route override from a client.
 3. In an isolated test environment add the approved entry to [config/routes.php](config/routes.php). Include the exact method and path, provider audience, provider-prefixed scope, fixed upstream path and query allowlist. Use the Core2 entries as examples. Only the public catalog can omit a scope. The current transport supports GET and JSON POST. Review other methods and headers separately.
-4. Enable the reviewed provider in [config/subsystems.php](config/subsystems.php) only after confirming the protection of **every** registered route for that provider. Both `enabled=true` and `requires_owner_security=false` are required. Provision only approved test grants.
+4. Activation and grants require separate approval outside the route review. Enable the reviewed provider in [config/subsystems.php](config/subsystems.php) only after confirming the protection of **every** registered route for that provider. Both `enabled=true` and `requires_owner_security=false` are required. Provision only approved test grants.
 5. Update the route tests, shared gateway contract and team documentation. Confirm discovery, token issuance, valid requests, rejected requests, pagination, field minimization and the consuming feature. Record the evidence before production rollout.
 6. To roll back a single operation, remove its mapping and revoke affected grants. To disable an entire provider, stage the host again. Review any unexpired tokens with the provider owner.
 
