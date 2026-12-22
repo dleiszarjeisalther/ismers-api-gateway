@@ -51,7 +51,7 @@ final class Gateway
 
             $route = $this->routes->resolve($method . ' ' . $path);
             $headers = ['Accept: application/json'];
-            if ($route['scope'] !== null) {
+            if ($route['access'] !== 'public') {
                 $claims = $this->verifyRequest($route['audience'], $route['scope']);
                 $this->enforceRateLimit($this->rateLimiter->checkApi('client:' . (string) $claims['sub']));
                 $headers[] = 'Authorization: ' . trim((string) $_SERVER['HTTP_AUTHORIZATION']);

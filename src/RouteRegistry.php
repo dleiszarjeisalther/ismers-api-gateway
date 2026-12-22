@@ -5,7 +5,6 @@ namespace Ismers\Gateway;
 
 final class RouteRegistry
 {
-    private const PUBLIC_CATALOG = 'GET /v1/metrics/catalog';
     private array $subsystems;
     private array $routes;
 
@@ -31,10 +30,17 @@ final class RouteRegistry
         if (!$this->enabled($audience)) {
             throw new GatewayException('This subsystem route is staged and unavailable.', 503, 'route_staged');
         }
-        // Omitting a scope when adding a new provider must never make its route public.
-        if ($key !== self::PUBLIC_CATALOG && !$this->validScope($audience, $route['scope'] ?? null)) {
-            throw new GatewayException('Route scope is not configured.', 503, 'invalid_route');
+        // Only the maintainer's fixed registry can opt a route into anonymous access.
+        $access = array_key_exists('access', $route) ? $route['access'] : 'protected';
+        if ($access === 'public') {
+            if (!str_starts_with($key, 'GET /v1/') || !array_key_exists('scope', $route)
+                || $route['scope'] !== null || !empty($route['source_module_header'])) {
+                throw new GatewayException('Invalid public route configuration.', 503, 'invalid_route');
+            }
+        } elseif ($access !== 'protected' || !$this->validScope($audience, $route['scope'] ?? null)) {
+            throw new GatewayException('Invalid protected route configuration.', 503, 'invalid_route');
         }
+        $route['access'] = $access;
         $route['base_url'] = $this->subsystems[$audience]['base_url'];
         return $route;
     }
@@ -50,7 +56,8 @@ final class RouteRegistry
             return false;
         }
         foreach ($this->routes as $route) {
-            if ($route['audience'] === $audience && $route['scope'] === $scope) {
+            if ($route['audience'] === $audience && ($route['scope'] ?? null) === $scope
+                && (!array_key_exists('access', $route) || $route['access'] === 'protected')) {
                 return true;
             }
         }
@@ -65,12 +72,13 @@ final class RouteRegistry
         foreach ($this->routes as $key => $entry) {
             if (!$this->enabled($entry['audience'])) continue;
             $route = $this->resolve($key);
-            if ($route['scope'] === null) {
+            if ($route['access'] === 'public') {
                 $public[] = substr($key, 4);
             } else {
                 $protected[] = $key;
             }
             $contracts[$key] = [
+                'access' => $route['access'],
                 'audience' => $route['audience'],
                 'scope' => $route['scope'],
                 'query' => $route['query'],
@@ -83,7 +91,7 @@ final class RouteRegistry
         }
         return [
             'service' => 'ISMERS API Gateway',
-            'version' => '1.1.0',
+            'version' => '1.2.0',
             'public_routes' => $public,
             'protected_routes' => $protected,
             'subsystems' => $systems,

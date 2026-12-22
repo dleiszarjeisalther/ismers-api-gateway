@@ -4,6 +4,8 @@ declare(strict_types=1);
 namespace Ismers\Gateway\Tests;
 
 use Ismers\Gateway\Gateway;
+use Ismers\Gateway\GatewayException;
+use Ismers\Gateway\RouteRegistry;
 use Ismers\Gateway\HttpTransport;
 use Ismers\Gateway\TokenService;
 use PDO;
@@ -207,6 +209,66 @@ final class GatewayTest extends TestCase
         $_GET = ['domain' => ['HR']];
         $this->call('GET', '/v1/metrics/catalog', 422);
         self::assertCount(1, $this->requests);
+    }
+
+    public function testAdditionalPublicGetUsesFixedFiltersAndSharedIpLimit(): void
+    {
+        $dir = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'public-test-' . bin2hex(random_bytes(6));
+        $gateway = new Gateway(null, $this->http, new \Ismers\Gateway\RateLimiter(true, 2, 60, 1, 60, false, $dir));
+        $registry = (new \ReflectionProperty(Gateway::class, 'routes'))->getValue($gateway);
+        $property = new \ReflectionProperty(RouteRegistry::class, 'routes');
+        $property->setValue($registry, $property->getValue($registry) + [
+            'GET /v1/bias/example' => [
+                'access' => 'public', 'scope' => null, 'audience' => 'bias',
+                'upstream' => '/example', 'query' => ['limit'],
+            ],
+        ]);
+        $info = $registry->discovery();
+        self::assertContains('/v1/bias/example', $info['public_routes']);
+        self::assertSame('public', $info['contracts']['GET /v1/bias/example']['access']);
+        self::assertSame('protected', $info['contracts']['GET ' . self::WORKFORCE]['access']);
+        $_GET = ['limit' => '5', 'draft' => '1'];
+        $_SERVER['HTTP_AUTHORIZATION'] = 'Bearer ignored';
+        $_SERVER['HTTP_X_SOURCE_MODULE'] = 'MOD-01';
+        ob_start();
+        try {
+            $gateway->handle('GET', '/v1/bias/example');
+            self::assertSame(200, http_response_code());
+            self::assertSame([['GET', 'https://bias.example.test/example?limit=5', ['Accept: application/json'], '']], $this->requests);
+            $gateway->handle('GET', '/v1/metrics/catalog');
+            self::assertSame(429, http_response_code());
+            self::assertCount(1, $this->requests);
+        } finally {
+            ob_end_clean();
+            foreach (glob($dir . DIRECTORY_SEPARATOR . '*.json') ?: [] as $file) unlink($file);
+            if (is_dir($dir)) rmdir($dir);
+        }
+    }
+
+    public function testInvalidAccessAndStagedRoutesFailClosed(): void
+    {
+        $registry = new RouteRegistry();
+        $property = new \ReflectionProperty(RouteRegistry::class, 'routes');
+        $public = ['access' => 'public', 'scope' => null];
+        foreach ([
+            ['GET', []], ['GET', ['scope' => null]], ['GET', ['access' => 'public']],
+            ['GET', ['access' => 'protected', 'scope' => null]],
+            ['GET', ['access' => 'unsure', 'scope' => self::READ]],
+            ['GET', ['access' => 'public', 'scope' => self::READ]],
+            ['GET', $public + ['source_module_header' => true]], ['POST', $public],
+            ['GET', $public + ['audience' => 'core1']],
+        ] as [$method, $route]) {
+            $key = $method . ' /v1/example';
+            $property->setValue($registry, [$key => $route + ['audience' => 'bias']]);
+            self::assertFalse($registry->allowsScope('bias', self::READ));
+            try {
+                $registry->resolve($key);
+                self::fail('Expected route rejection');
+            } catch (GatewayException $error) {
+                self::assertSame(503, $error->status);
+                self::assertSame(isset($route['audience']) ? 'route_staged' : 'invalid_route', $error->errorCode);
+            }
+        }
     }
 
     public function testSourceModuleHeaderIsValidatedForBothIngestRoutes(): void

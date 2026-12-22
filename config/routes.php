@@ -5,7 +5,7 @@ declare(strict_types=1);
 // discovery, OAuth grants and forwarding. A host alone grants no access.
 return [
     'GET /v1/metrics/catalog' => [
-        'audience' => 'bias', 'scope' => null,
+        'audience' => 'bias', 'access' => 'public', 'scope' => null,
         'upstream' => '/api/v1/public/metrics', 'query' => ['domain'],
     ],
     'GET /v1/core2/integrations/bi/workforce-summary' => [

@@ -88,7 +88,7 @@ If either inline variable has a value, [TokenService](src/TokenService.php) requ
 | --- | --- | --- | --- |
 | Token attempts | `RATE_LIMIT_TOKEN_MAX=30` | `RATE_LIMIT_TOKEN_WINDOW=60` | Source IP, before grant validation |
 | Protected calls | `RATE_LIMIT_API_MAX=120` | `RATE_LIMIT_API_WINDOW=60` | Verified client ID (`sub`) across routes |
-| Public catalog | Same API maximum | Same API window | Source IP, separate from token attempts |
+| Public GETs | Same API maximum | Same API window | Source IP, separate from token attempts |
 
 Health, discovery and preflight are exempt. Check `RATE_LIMIT_ENABLED` and ensure the worker can write to `RATE_LIMIT_STORAGE_DIR` (default `ismers-gateway-ratelimit` under the system temp directory). Counters are file-based. Independent filesystems have separate counters. Leave `RATE_LIMIT_TRUST_PROXY` off unless a trusted proxy controls the first `X-Forwarded-For` address.
 
@@ -104,11 +104,17 @@ php bin/gateway-client.php revoke <client-id>
 
 Use `docker compose exec gateway` before each command for Compose. Creation requires active scopes for each requested destination. The client sends a form-encoded `POST /oauth/token` with `grant_type=client_credentials`, `client_id`, `client_secret`, `audience` and `scope`. Only registered scopes for that audience and client can be issued. Access tokens default to 600 seconds and are capped at 900. Rotation and revocation affect future issuance. Previously issued tokens expire normally.
 
+## Route access
+
+The fixed PHP registry defaults to `access = protected` and requires an audience-prefixed scope. Discovery includes `access` per contract. Only a maintainer can register a public GET after the data owner and maintainer approve its exact paths, fields and filters. Set `'access' => 'public', 'scope' => null` explicitly. Public requests share a per-IP limit. They carry no forwarded credentials or source module header. Staging still applies.
+
+Review provider tests for publication filters, pagination and an explicit field list. Successful JSON passes through unchanged. Keep management endpoints protected. The catalog remains the only registered public business route. Core1 jobs are an example in the shared docs and remain unregistered.
+
 ## Register a provider
 
 1. Use the shared `gateway/GATEWAY_MAINTAINER_PROMPT.md` to review the provider's handoff and proposed `teamNN/gateway-routes.json`. Compare the exact method and path against the registry even if no request file exists. Never import submissions at runtime or infer removal from absence. Check approved client IDs, minimum fields, limits and direct-provider authorization tests. Keep an unverified provider staged.
 2. Configure the server-side `<AUDIENCE>_API_BASE_URL` and verify its certificate. Never accept a target URL, host or route override from a client.
-3. In an isolated test environment add the approved entry to [config/routes.php](config/routes.php). Include the exact method and path, provider audience, provider-prefixed scope, fixed upstream path and query allowlist. Use the Core2 entries as examples. Only the public catalog can omit a scope. The current transport supports GET and JSON POST. Review other methods and headers separately.
+3. In an isolated test environment add the approved entry to [config/routes.php](config/routes.php). Include the exact method and path, provider audience, provider-prefixed scope, fixed upstream path and query allowlist. Use the Core2 entries as examples. Follow the access rules below. The current transport supports GET and JSON POST. Review other methods and headers separately.
 4. Activation and grants require separate approval outside the route review. Enable the reviewed provider in [config/subsystems.php](config/subsystems.php) only after confirming the protection of **every** registered route for that provider. Both `enabled=true` and `requires_owner_security=false` are required. Provision only approved test grants.
 5. Update the route tests, shared gateway contract and team documentation. Confirm discovery, token issuance, valid requests, rejected requests, pagination, field minimization and the consuming feature. Record the evidence before production rollout.
 6. To roll back a single operation, remove its mapping and revoke affected grants. To disable an entire provider, stage the host again. Review any unexpired tokens with the provider owner.
