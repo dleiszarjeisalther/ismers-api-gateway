@@ -19,7 +19,7 @@ final class TokenService
 
     public function issue(string $clientId, string $audience, array $scopes, int $ttl): string
     {
-        $privateKey = $this->readKey($this->privateKeyFile);
+        $privateKey = $this->loadSigningKey(true);
         $now = time();
         return JWT::encode([
             'iss' => $this->issuer,
@@ -36,7 +36,7 @@ final class TokenService
     public function verify(string $token, string $audience, string $requiredScope): array
     {
         JWT::$leeway = 5;
-        $publicKey = $this->readKey($this->publicKeyFile);
+        $publicKey = $this->loadSigningKey(false);
         try {
             $claims = (array) JWT::decode($token, new Key($publicKey, 'RS256'));
         } catch (Throwable $exception) {
@@ -63,12 +63,50 @@ final class TokenService
         return $claims;
     }
 
+    private function loadSigningKey(bool $private): string
+    {
+        $signing = getenv('GATEWAY_JWT_PRIVATE_KEY_PEM');
+        $verification = getenv('GATEWAY_JWT_PUBLIC_KEY_PEM');
+        if (($signing === false || $signing === '') && ($verification === false || $verification === '')) {
+            return $this->readKey($private ? $this->privateKeyFile : $this->publicKeyFile);
+        }
+
+        // Require a complete pair so a partial rollout cannot mix inline keys with files.
+        $signing = trim((string) $signing);
+        $verification = trim((string) $verification);
+        if ((!str_starts_with($signing, '-----BEGIN PRIVATE KEY-----')
+            && !str_starts_with($signing, '-----BEGIN RSA PRIVATE KEY-----'))
+            || !str_starts_with($verification, '-----BEGIN PUBLIC KEY-----')) {
+            throw new RuntimeException('Gateway requires both JWT PEM keys.');
+        }
+
+        $secret = @openssl_pkey_get_private($signing);
+        $public = @openssl_pkey_get_public($verification);
+        $details = $secret ? openssl_pkey_get_details($secret) : false;
+        $expected = $public ? openssl_pkey_get_details($public) : false;
+        if (!$details || !$expected || $details['type'] !== OPENSSL_KEYTYPE_RSA
+            || $details['bits'] < 2048 || $details['key'] !== $expected['key']) {
+            throw new RuntimeException('Gateway JWT PEM keys must be a matching RSA pair.');
+        }
+
+        return $private ? $signing : $verification;
+    }
+
     private function readKey(string $path): string
     {
-        if ($path === '' || !is_file($path) || !is_readable($path)) {
+        if ($path === '') {
             throw new RuntimeException('Gateway signing or verification key is not configured.');
         }
-        $key = file_get_contents($path);
+        // Resolve relative paths from the project root (where .env lives)
+        $projectRoot = dirname(__DIR__, 1);
+        $fullPath = $path;
+        if (!is_file($fullPath) || !is_readable($fullPath)) {
+            $fullPath = $projectRoot . '/' . ltrim($path, './');
+        }
+        if (!is_file($fullPath) || !is_readable($fullPath)) {
+            throw new RuntimeException('Gateway signing or verification key is not configured.');
+        }
+        $key = file_get_contents($fullPath);
         if (!is_string($key) || trim($key) === '') {
             throw new RuntimeException('Gateway signing or verification key cannot be read.');
         }

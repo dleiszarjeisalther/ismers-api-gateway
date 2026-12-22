@@ -31,6 +31,7 @@ services:
       CRM_API_BASE_URL: ${CRM_API_BASE_URL:-https://crm.greatsolomonmpservices.com}
     extra_hosts:
       - "core2.test:host-gateway"
+      - "ismers-bi.test:host-gateway"
     secrets:
       - gateway-jwt-private.pem
       - gateway-jwt-public.pem

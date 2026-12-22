@@ -39,6 +39,7 @@ final class GatewayTest extends TestCase
             'BIAS_API_BASE_URL' => 'https://bias.example.test', 'GATEWAY_ISSUER' => $issuer,
             'GATEWAY_JWT_PRIVATE_KEY_FILE' => $private, 'GATEWAY_JWT_PUBLIC_KEY_FILE' => $public,
             'GATEWAY_CORS_ALLOWED_ORIGINS' => 'https://portal.example.test,*',
+            'RATE_LIMIT_ENABLED' => 'false',
         ] as $key => $value) {
             $this->environment[$key] = getenv($key);
             putenv($key . '=' . $value);
@@ -272,5 +273,53 @@ final class GatewayTest extends TestCase
         $this->call('OPTIONS', self::WORKFORCE, 204);
         $this->call('GET', self::WORKFORCE, 401);
         self::assertSame([], $this->requests);
+    }
+
+    public function testRateLimitReturns429ForTokenAndApiRoutesWhileSkippingHealth(): void
+    {
+        $dir = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'gw-rl-test-' . bin2hex(random_bytes(6));
+        $limiter = new \Ismers\Gateway\RateLimiter(true, 2, 60, 2, 60, true, $dir);
+        $callWithLimiter = function (string $method, string $path, int $expected) use ($limiter): array {
+            ob_start();
+            try {
+                (new Gateway(null, $this->http, $limiter))->handle($method, $path);
+                $output = ob_get_contents();
+            } finally {
+                ob_end_clean();
+            }
+            self::assertSame($expected, http_response_code());
+            return $output === '' ? [] : json_decode($output, true, 512, JSON_THROW_ON_ERROR);
+        };
+
+        try {
+            // /health is exempt from rate limiting.
+            for ($i = 0; $i < 4; $i++) {
+                $callWithLimiter('GET', '/health', 200);
+            }
+
+            // Token endpoint limits per client IP (using X-Forwarded-For when trustProxy=true).
+            $_SERVER['REMOTE_ADDR'] = '10.0.0.1';
+            $_SERVER['HTTP_X_FORWARDED_FOR'] = '203.0.113.10, 10.0.0.1';
+            $callWithLimiter('POST', '/oauth/token', 400);
+            $callWithLimiter('POST', '/oauth/token', 400);
+            $blocked = $callWithLimiter('POST', '/oauth/token', 429);
+            self::assertSame('rate_limit_exceeded', $blocked['error']['code']);
+
+            // Different forwarded IP has its own bucket.
+            $_SERVER['HTTP_X_FORWARDED_FOR'] = '203.0.113.11';
+            $callWithLimiter('POST', '/oauth/token', 400);
+
+            // Protected routes limit per verified client_id (sub).
+            $this->authorize('core2', self::WORKFORCE_SCOPE);
+            $callWithLimiter('GET', self::WORKFORCE, 200);
+            $callWithLimiter('GET', self::WORKFORCE, 200);
+            $apiBlocked = $callWithLimiter('GET', self::WORKFORCE, 429);
+            self::assertSame('rate_limit_exceeded', $apiBlocked['error']['code']);
+        } finally {
+            foreach (glob($dir . DIRECTORY_SEPARATOR . '*.json') ?: [] as $file) {
+                @unlink($file);
+            }
+            @rmdir($dir);
+        }
     }
 }

@@ -10,12 +10,15 @@ final class Gateway
 {
     private TokenService $tokens;
     private RouteRegistry $routes;
+    private RateLimiter $rateLimiter;
 
     public function __construct(
         private readonly ?PDO $db = null,
-        private readonly HttpTransport $http = new HttpTransport()
+        private readonly HttpTransport $http = new HttpTransport(),
+        ?RateLimiter $rateLimiter = null
     ) {
         $this->routes = new RouteRegistry();
+        $this->rateLimiter = $rateLimiter ?? RateLimiter::fromEnvironment();
         $this->tokens = new TokenService(
             getenv('GATEWAY_ISSUER') ?: 'https://api.greatsolomonmpservices.com',
             getenv('GATEWAY_KEY_ID') ?: 'ismers-gateway-2026-01',
@@ -41,6 +44,7 @@ final class Gateway
                 return;
             }
             if ($method === 'POST' && $path === '/oauth/token') {
+                $this->enforceRateLimit($this->rateLimiter->checkToken($this->rateLimiter->clientIp($_SERVER)));
                 $this->issueToken();
                 return;
             }
@@ -48,8 +52,11 @@ final class Gateway
             $route = $this->routes->resolve($method . ' ' . $path);
             $headers = ['Accept: application/json'];
             if ($route['scope'] !== null) {
-                $this->verifyRequest($route['audience'], $route['scope']);
+                $claims = $this->verifyRequest($route['audience'], $route['scope']);
+                $this->enforceRateLimit($this->rateLimiter->checkApi('client:' . (string) $claims['sub']));
                 $headers[] = 'Authorization: ' . trim((string) $_SERVER['HTTP_AUTHORIZATION']);
+            } else {
+                $this->enforceRateLimit($this->rateLimiter->checkApi('ip:' . $this->rateLimiter->clientIp($_SERVER)));
             }
             $this->proxy($method, $route, $headers);
         } catch (GatewayException $exception) {
@@ -109,18 +116,36 @@ final class Gateway
         $this->json(['access_token' => $token, 'token_type' => 'Bearer', 'expires_in' => $ttl, 'scope' => implode(' ', $requestedScopes)]);
     }
 
-    private function verifyRequest(string $audience, string $scope): void
+    private function verifyRequest(string $audience, string $scope): array
     {
         $authorization = trim((string) ($_SERVER['HTTP_AUTHORIZATION'] ?? ''));
         if (preg_match('/^Bearer\s+(.+)$/i', $authorization, $match) !== 1) {
             throw new GatewayException('A bearer token is required.', 401, 'missing_token');
         }
         try {
-            $this->tokens->verify(trim($match[1]), $audience, $scope);
+            return $this->tokens->verify(trim($match[1]), $audience, $scope);
         } catch (GatewayException $exception) {
             throw $exception;
         } catch (\RuntimeException $exception) {
             throw new GatewayException('Token verification is not configured.', 503, 'verification_unavailable', $exception);
+        }
+    }
+
+    /**
+     * @param array{allowed: bool, limit: int, remaining: int, reset: int, retry_after: int} $result
+     */
+    private function enforceRateLimit(array $result): void
+    {
+        if (!headers_sent()) {
+            header('X-RateLimit-Limit: ' . $result['limit']);
+            header('X-RateLimit-Remaining: ' . $result['remaining']);
+            header('X-RateLimit-Reset: ' . $result['reset']);
+        }
+        if (!$result['allowed']) {
+            if (!headers_sent()) {
+                header('Retry-After: ' . $result['retry_after']);
+            }
+            throw new GatewayException('Too many requests. Please try again later.', 429, 'rate_limit_exceeded');
         }
     }
 
