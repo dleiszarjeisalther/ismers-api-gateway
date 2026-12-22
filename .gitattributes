@@ -1,0 +1,6 @@
+.gitattributes text eol=lf
+.dockerignore text eol=lf
+.gitignore text eol=lf
+Dockerfile text eol=lf
+docker/** text eol=lf
+*.php text eol=lf
