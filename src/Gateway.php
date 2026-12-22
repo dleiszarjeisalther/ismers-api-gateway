@@ -8,20 +8,20 @@ use Throwable;
 
 final class Gateway
 {
-    private ClientRegistry $clients;
     private TokenService $tokens;
-    private array $subsystems;
+    private RouteRegistry $routes;
 
-    public function __construct(private readonly PDO $db)
-    {
-        $this->clients = new ClientRegistry($db);
+    public function __construct(
+        private readonly ?PDO $db = null,
+        private readonly HttpTransport $http = new HttpTransport()
+    ) {
+        $this->routes = new RouteRegistry();
         $this->tokens = new TokenService(
             getenv('GATEWAY_ISSUER') ?: 'https://api.greatsolomonmpservices.com',
             getenv('GATEWAY_KEY_ID') ?: 'ismers-gateway-2026-01',
             getenv('GATEWAY_JWT_PRIVATE_KEY_FILE') ?: '',
             getenv('GATEWAY_JWT_PUBLIC_KEY_FILE') ?: ''
         );
-        $this->subsystems = require dirname(__DIR__) . '/config/subsystems.php';
     }
 
     public function handle(string $method, string $path): void
@@ -37,77 +37,57 @@ final class Gateway
                 return;
             }
             if ($method === 'GET' && $path === '/discovery') {
-                $this->json([
-                    'service' => 'ISMERS API Gateway',
-                    'version' => '1.0.0',
-                    'public_routes' => ['/health', '/discovery', '/v1/metrics/catalog'],
-                    'protected_routes' => [
-                        'GET /v1/core2/integrations/bi/workforce-summary',
-                        'GET /v1/core2/integrations/bi/attendance-summary',
-                        'GET /v1/bias/summary', 'GET /v1/bias/kpis', 'GET /v1/bias/kpis/history',
-                        'GET /v1/bias/forecasts', 'GET /v1/bias/alerts', 'GET /v1/bias/reports/statutory',
-                        'POST /v1/bias/ingest', 'POST /v1/bias/ingest/batch',
-                    ],
-                    'subsystems' => array_map(static fn (array $item): array => ['host' => $item['host'], 'enabled' => $item['enabled']], $this->subsystems),
-                ]);
+                $this->json($this->routes->discovery());
                 return;
             }
             if ($method === 'POST' && $path === '/oauth/token') {
                 $this->issueToken();
                 return;
             }
-            if ($method === 'GET' && $path === '/v1/metrics/catalog') {
-                $this->proxy('GET', $this->baseUrl('bias') . '/api/v1/public/metrics', null, false);
-                return;
-            }
 
-            $routes = [
-                'GET /v1/core2/integrations/bi/workforce-summary' => ['core2', 'core2:workforce-summary:read', '/api/v1/integration/bi/workforce-summary'],
-                'GET /v1/core2/integrations/bi/attendance-summary' => ['core2', 'core2:attendance-summary:read', '/api/v1/integration/bi/attendance-summary'],
-                'GET /v1/bias/summary' => ['bias', 'bias:analytics:read', '/api/v1/public/summary'],
-                'GET /v1/bias/kpis' => ['bias', 'bias:analytics:read', '/api/v1/public/kpis'],
-                'GET /v1/bias/kpis/history' => ['bias', 'bias:analytics:read', '/api/v1/public/kpis/history'],
-                'GET /v1/bias/forecasts' => ['bias', 'bias:analytics:read', '/api/v1/public/forecasts'],
-                'GET /v1/bias/alerts' => ['bias', 'bias:analytics:read', '/api/v1/public/alerts'],
-                'GET /v1/bias/reports/statutory' => ['bias', 'bias:analytics:read', '/api/v1/public/reports/statutory'],
-                'POST /v1/bias/ingest' => ['bias', 'bias:ingest:write', '/api/v1/public/ingest'],
-                'POST /v1/bias/ingest/batch' => ['bias', 'bias:ingest:write', '/api/v1/public/ingest/batch'],
-            ];
-            $key = $method . ' ' . $path;
-            if (!isset($routes[$key])) {
-                throw new GatewayException('Route not found.', 404, 'not_found');
+            $route = $this->routes->resolve($method . ' ' . $path);
+            $headers = ['Accept: application/json'];
+            if ($route['scope'] !== null) {
+                $this->verifyRequest($route['audience'], $route['scope']);
+                $headers[] = 'Authorization: ' . trim((string) $_SERVER['HTTP_AUTHORIZATION']);
             }
-
-            [$audience, $scope, $upstreamPath] = $routes[$key];
-            if (empty($this->subsystems[$audience]['enabled'])) {
-                throw new GatewayException('This subsystem route is staged and unavailable.', 503, 'route_staged');
-            }
-            $this->verifyRequest($audience, $scope);
-            $baseUrl = $this->baseUrl($audience);
-            $this->proxy($method, $baseUrl . $upstreamPath, $audience, true);
+            $this->proxy($method, $route, $headers);
         } catch (GatewayException $exception) {
             $this->error($exception->status, $exception->errorCode, $exception->getMessage());
         } catch (Throwable $exception) {
-            error_log('Gateway request failed: ' . $exception->getMessage());
+            error_log('Gateway request failed: ' . $exception::class);
             $this->error(500, 'server_error', 'The gateway could not complete the request.');
         }
     }
 
     private function issueToken(): void
     {
+        // Validate grant_type before any other processing to avoid DB access for invalid requests.
         $body = $_POST;
         if ($body === []) {
             $decoded = json_decode((string) file_get_contents('php://input'), true);
             $body = is_array($decoded) ? $decoded : [];
         }
-        if (($body['grant_type'] ?? '') !== 'client_credentials') {
+        $grantType = $body['grant_type'] ?? '';
+        if ($grantType !== 'client_credentials') {
             throw new GatewayException('Only client_credentials is supported.', 400, 'unsupported_grant_type');
+        }
+
+        foreach (['client_id', 'client_secret', 'scope', 'audience'] as $field) {
+            if (isset($body[$field]) && !is_string($body[$field])) {
+                throw new GatewayException('Token fields must be strings.', 400, 'invalid_request');
+            }
         }
         $clientId = trim((string) ($body['client_id'] ?? ''));
         $secret = (string) ($body['client_secret'] ?? '');
         $audience = trim((string) ($body['audience'] ?? ''));
         $requestedScopes = preg_split('/\s+/', trim((string) ($body['scope'] ?? '')), -1, PREG_SPLIT_NO_EMPTY) ?: [];
-        $client = $clientId !== '' ? $this->clients->find($clientId) : null;
+        try {
+            // Discovery and verification of short-lived tokens do not need a registry connection.
+            $client = $clientId !== '' ? (new ClientRegistry($this->db ?? Database::connect()))->find($clientId) : null;
+        } catch (Throwable $exception) {
+            throw new GatewayException('Client registry is unavailable.', 503, 'service_unavailable', $exception);
+        }
         if (!$client || $client['status'] !== 'active' || !password_verify($secret, (string) $client['client_secret_hash'])) {
             throw new GatewayException('Client credentials are invalid.', 401, 'invalid_client');
         }
@@ -115,14 +95,14 @@ final class Gateway
             throw new GatewayException('Requested audience or scope is not allowed.', 400, 'invalid_scope');
         }
         foreach ($requestedScopes as $scope) {
-            if (!in_array($scope, $client['allowed_scopes'], true)) {
+            if (!in_array($scope, $client['allowed_scopes'], true) || !$this->routes->allowsScope($audience, $scope)) {
                 throw new GatewayException('Requested audience or scope is not allowed.', 400, 'invalid_scope');
             }
         }
 
         $ttl = max(60, min(900, (int) (getenv('GATEWAY_TOKEN_TTL') ?: 600)));
         try {
-            $token = $this->tokens->issue($clientId, $audience, $requestedScopes, $ttl);
+            $token = $this->tokens->issue((string) $client['client_id'], $audience, $requestedScopes, $ttl);
         } catch (Throwable $exception) {
             throw new GatewayException('Token signing is not configured.', 503, 'signing_unavailable', $exception);
         }
@@ -144,60 +124,100 @@ final class Gateway
         }
     }
 
-    private function proxy(string $method, string $url, ?string $audience, bool $forwardAuthorization): void
+    private function proxy(string $method, array $route, array $headers): void
     {
-        if (!function_exists('curl_init')) throw new GatewayException('The gateway HTTP client is unavailable.', 503, 'upstream_unavailable');
-        $parts = parse_url($url);
-        $scheme = strtolower((string) ($parts['scheme'] ?? ''));
-        $host = strtolower((string) ($parts['host'] ?? ''));
-        $protocol = CURLPROTO_HTTPS;
-        if ($scheme === 'http' && strtolower((string) (getenv('APP_ENV') ?: 'production')) === 'local' && $audience === 'core2' && $host === 'core2.test') {
-            $protocol = CURLPROTO_HTTP;
-        } elseif ($scheme !== 'https') {
-            throw new GatewayException('Only HTTPS upstreams are allowed outside the local Core2 .test route.', 503, 'invalid_upstream');
-        }
-        $query = [];
-        foreach (['cursor', 'limit', 'start_date', 'end_date', 'kpi_id', 'kpi_code'] as $key) {
-            if (isset($_GET[$key]) && is_scalar($_GET[$key])) $query[$key] = (string) $_GET[$key];
-        }
-        if ($query !== []) $url .= '?' . http_build_query($query);
-
-        $headers = ['Accept: application/json'];
-        if ($forwardAuthorization) $headers[] = 'Authorization: ' . (string) ($_SERVER['HTTP_AUTHORIZATION'] ?? '');
-        $handle = curl_init($url);
-        if ($handle === false) throw new GatewayException('The upstream request could not start.', 502, 'upstream_unavailable');
-        $options = [
-            CURLOPT_RETURNTRANSFER => true,
-            CURLOPT_CONNECTTIMEOUT => 5,
-            CURLOPT_TIMEOUT => 25,
-            CURLOPT_FOLLOWLOCATION => false,
-            CURLOPT_PROTOCOLS => $protocol,
-            CURLOPT_REDIR_PROTOCOLS => $protocol,
-            CURLOPT_SSL_VERIFYPEER => true,
-            CURLOPT_SSL_VERIFYHOST => 2,
-            CURLOPT_HTTPHEADER => $headers,
-        ];
+        $url = $this->upstreamUrl($route);
+        $body = '';
         if ($method === 'POST') {
-            $rawBody = file_get_contents('php://input');
-            $options[CURLOPT_POST] = true;
-            $options[CURLOPT_POSTFIELDS] = is_string($rawBody) ? $rawBody : '';
-            $options[CURLOPT_HTTPHEADER][] = 'Content-Type: application/json';
+            $body = (string) file_get_contents('php://input');
+            $headers[] = 'Content-Type: application/json';
+            if (!empty($route['source_module_header']) && isset($_SERVER['HTTP_X_SOURCE_MODULE'])) {
+                $module = trim((string) $_SERVER['HTTP_X_SOURCE_MODULE']);
+                if (preg_match('/^MOD-(?:0[1-9]|10)$/D', $module) !== 1) {
+                    throw new GatewayException('X-Source-Module must be MOD-01 through MOD-10.', 422, 'invalid_source_module');
+                }
+                $headers[] = 'X-Source-Module: ' . $module;
+            }
         }
-        curl_setopt_array($handle, $options);
-        $body = curl_exec($handle);
-        $status = (int) curl_getinfo($handle, CURLINFO_RESPONSE_CODE);
-        $contentType = (string) curl_getinfo($handle, CURLINFO_CONTENT_TYPE);
-        $failed = $body === false;
-        $curlError = curl_error($handle);
-        curl_close($handle);
-        if ($failed || $status < 200 || $status >= 300) {
-            error_log('Gateway upstream failed' . ($audience ? ' (' . $audience . ')' : '') . ': ' . ($curlError !== '' ? $curlError : 'HTTP ' . $status));
+
+        [$status, $response] = $this->http->send($method, $url, $headers, $body);
+        if ($status >= 400 && $status < 500) {
+            throw $this->providerError($route['audience'], $status, $response);
+        }
+        if ($status < 200 || $status >= 300) {
+            error_log('Gateway upstream failed (' . $route['audience'] . '): HTTP ' . $status);
             throw new GatewayException('The upstream service is unavailable.', 502, 'upstream_unavailable');
         }
+        // Reject HTML login pages and malformed JSON. Forward successful JSON unchanged.
+        if ($status !== 204 && !is_array(json_decode($response, true))) {
+            throw new GatewayException('The upstream service returned invalid JSON.', 502, 'invalid_upstream_response');
+        }
         http_response_code($status);
-        header('Content-Type: ' . ($contentType !== '' ? $contentType : 'application/json; charset=utf-8'));
+        header('Content-Type: application/json; charset=utf-8');
         header('Cache-Control: no-store');
-        echo (string) $body;
+        if ($status !== 204) echo $response;
+    }
+
+    private function upstreamUrl(array $route): string
+    {
+        $base = $route['base_url'];
+        $parts = parse_url($base);
+        $scheme = strtolower((string) ($parts['scheme'] ?? ''));
+        $host = strtolower((string) ($parts['host'] ?? ''));
+        $herd = $route['audience'] === 'core2' && $host === 'core2.test'
+            && strtolower((string) getenv('APP_ENV')) === 'local';
+        if ($host === '' || ($scheme !== 'https' && !($herd && $scheme === 'http'))
+            || isset($parts['user']) || isset($parts['pass']) || isset($parts['query']) || isset($parts['fragment'])) {
+            throw new GatewayException('The configured upstream URL is not allowed.', 503, 'invalid_upstream');
+        }
+
+        $path = $route['upstream'];
+        $query = [];
+        // Herd uses Core2's query-string router. The route always comes from the registry.
+        if ($herd) {
+            $query['route'] = ltrim(substr($path, strlen('/api/')), '/');
+            $path = '/api/index.php';
+        }
+        foreach ($route['query'] as $key) {
+            if (!isset($_GET[$key])) continue;
+            if (!is_scalar($_GET[$key])) {
+                throw new GatewayException("The {$key} parameter must be a single value.", 422, 'invalid_parameter');
+            }
+            $query[$key] = (string) $_GET[$key];
+        }
+        return $base . $path . ($query === [] ? '' : '?' . http_build_query($query, '', '&', PHP_QUERY_RFC3986));
+    }
+
+    private function providerError(string $audience, int $status, string $body): GatewayException
+    {
+        // Preserve actionable 4xx responses without echoing provider traces, identifiers or HTML.
+        $payload = json_decode($body, true);
+        $code = $payload['error']['code'] ?? null;
+        if ($audience === 'core2' && $status === 422 && $code === 'validation_error') {
+            $message = $payload['error']['message'] ?? null;
+            $known = [
+                'limit must be between 1 and 100.', 'cursor is invalid.',
+                'start_date must use YYYY-MM-DD format.', 'end_date must use YYYY-MM-DD format.',
+                'start_date must be on or before end_date.',
+                'The attendance summary range cannot exceed 90 days.',
+            ];
+            return new GatewayException(in_array($message, $known, true) ? $message : 'Invalid Core2 request parameters.', 422, $code);
+        }
+        $messages = [
+            'INVALID_KPI_IDENTIFIER' => 'Supply a valid KPI identifier.',
+            'MISSING_KPI_IDENTIFIER' => 'Supply kpi_id or kpi_code.',
+            'KPI_NOT_FOUND' => 'The requested KPI was not found.',
+            'KPI_INACTIVE' => 'The requested KPI is inactive.',
+            'MISSING_SOURCE_MODULE' => 'Supply source_module or X-Source-Module.',
+            'INVALID_ACTUAL_VALUE' => 'Supply a numeric actual_value.',
+            'INVALID_DATE_FORMAT' => 'Use YYYY-MM-DD for measurement_date.',
+            'EMPTY_METRICS_BATCH' => 'Supply at least one metric.',
+            'BATCH_LIMIT_EXCEEDED' => 'A batch can contain at most 100 metrics.',
+        ];
+        if ($audience === 'bias' && is_string($code) && isset($messages[$code])) {
+            return new GatewayException($messages[$code], $status, $code);
+        }
+        return new GatewayException('The upstream service rejected the request.', $status, 'upstream_rejected');
     }
 
     private function applyCors(): void
@@ -205,19 +225,14 @@ final class Gateway
         $origin = trim((string) ($_SERVER['HTTP_ORIGIN'] ?? ''));
         if ($origin === '') return;
         $allowed = array_values(array_filter(array_map('trim', explode(',', (string) (getenv('GATEWAY_CORS_ALLOWED_ORIGINS') ?: '')))));
-        if (!in_array($origin, $allowed, true)) {
+        if ($origin === '*' || !in_array($origin, $allowed, true)) {
             throw new GatewayException('Origin is not allowed.', 403, 'origin_not_allowed');
         }
         header('Access-Control-Allow-Origin: ' . $origin);
         header('Vary: Origin');
         header('Access-Control-Allow-Methods: GET, POST, OPTIONS');
-        header('Access-Control-Allow-Headers: Authorization, Content-Type, Accept');
+        header('Access-Control-Allow-Headers: Authorization, Content-Type, Accept, X-Source-Module');
         header('Access-Control-Expose-Headers: X-Request-Id');
-    }
-
-    private function baseUrl(string $subsystem): string
-    {
-        return rtrim((string) ($this->subsystems[$subsystem]['base_url'] ?? ''), '/');
     }
 
     private function json(array $data, int $status = 200): void
