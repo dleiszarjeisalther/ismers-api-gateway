@@ -15,7 +15,7 @@ $method = strtoupper((string) ($_SERVER['REQUEST_METHOD'] ?? 'GET'));
 try {
     (new Gateway())->handle($method, rtrim($path, '/') ?: '/');
 } catch (Throwable $exception) {
-    error_log('Gateway bootstrap failed: ' . $exception::class);
+    error_log('Gateway bootstrap failed: ' . $exception::class . ' - ' . $exception->getMessage() . ' in ' . $exception->getFile() . ':' . $exception->getLine());
     http_response_code(503);
     header('Content-Type: application/json; charset=utf-8');
     header('Cache-Control: no-store');
