@@ -30,7 +30,7 @@ final class Gateway
     public function handle(string $method, string $path): void
     {
         try {
-            $this->applyCors();
+            $this->applyCors($method, $path);
             if ($method === 'OPTIONS') {
                 http_response_code(204);
                 return;
@@ -245,11 +245,21 @@ final class Gateway
         return new GatewayException('The upstream service rejected the request.', $status, 'upstream_rejected');
     }
 
-    private function applyCors(): void
+    private function applyCors(string $method, string $path): void
     {
         $origin = trim((string) ($_SERVER['HTTP_ORIGIN'] ?? ''));
         if ($origin === '') return;
         $allowed = array_values(array_filter(array_map('trim', explode(',', (string) (getenv('GATEWAY_CORS_ALLOWED_ORIGINS') ?: '')))));
+        $requestedMethod = $method === 'OPTIONS' ? ($_SERVER['HTTP_ACCESS_CONTROL_REQUEST_METHOD'] ?? 'GET') : $method;
+        if ($origin !== '*' && $path === '/v1/metrics/catalog' && $requestedMethod === 'GET'
+            && in_array('*', $allowed, true)
+            && $this->routes->resolve('GET ' . $path)['access'] === 'public') {
+            header('Access-Control-Allow-Origin: *');
+            header('Access-Control-Allow-Methods: GET, OPTIONS');
+            header('Access-Control-Allow-Headers: Accept');
+            header('Access-Control-Expose-Headers: X-Request-Id');
+            return;
+        }
         if ($origin === '*' || !in_array($origin, $allowed, true)) {
             throw new GatewayException('Origin is not allowed.', 403, 'origin_not_allowed');
         }

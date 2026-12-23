@@ -284,6 +284,22 @@ final class GatewayTest extends TestCase
         self::assertStringNotContainsString('private', json_encode($result));
     }
 
+    public function testWildcardOnlyAllowsPublicCatalogReads(): void
+    {
+        putenv('GATEWAY_CORS_ALLOWED_ORIGINS=*');
+        foreach (['null', 'http://localhost:5500'] as $origin) {
+            $_SERVER['HTTP_ORIGIN'] = $origin;
+            $_SERVER['HTTP_ACCESS_CONTROL_REQUEST_METHOD'] = 'GET';
+            $this->call('OPTIONS', '/v1/metrics/catalog', 204);
+            $this->call('GET', '/v1/metrics/catalog', 200);
+            $_SERVER['HTTP_ACCESS_CONTROL_REQUEST_METHOD'] = 'POST';
+            $this->call('OPTIONS', '/v1/metrics/catalog', 403);
+            $this->call('POST', '/oauth/token', 403);
+            $this->call('GET', '/v1/bias/summary', 403);
+        }
+        self::assertCount(2, $this->requests);
+    }
+
     public function testPreflightRequiresExactAllowedOrigin(): void
     {
         foreach (['https://unlisted.example.test', '*'] as $origin) {

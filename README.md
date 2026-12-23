@@ -113,6 +113,8 @@ Review provider tests for publication filters, pagination and an explicit field 
 
 Run `composer install` and `composer test` locally with development dependencies. The tests use fixture keys, stubbed HTTP calls and a stubbed client lookup. Keep fixtures out of runtime configuration.
 
-Use [.env.production.example](.env.production.example) as the deployment reference and supply real secrets through the deployment secret store. Terminate TLS at the reverse proxy and preserve the Authorization header. Browser origins are exact matches. Server-to-server clients do not require CORS.
+Use [.env.production.example](.env.production.example) as the deployment reference and supply real secrets through the deployment secret store. Terminate TLS at the reverse proxy and preserve the Authorization header. Server-to-server clients do not require CORS.
+
+Set `GATEWAY_CORS_ALLOWED_ORIGINS=*` to allow credential-free browser reads of `GET /v1/metrics/catalog` from any origin, including local HTML files. Other endpoints require exact origins. To keep existing trusted origins, append the wildcard to the list, for example `https://portal.example.com,*`. Redeploy after changing the setting.
 
 Provider 4xx statuses remain 4xx, with reviewed error messages or a generic `upstream_rejected`. Redirects, provider 5xx responses, malformed success bodies and connection failures produce 502. Timeouts produce 504. The gateway never follows redirects. Check local PHP cURL trust and provider reachability before retrying. Avoid automatically replaying writes.
