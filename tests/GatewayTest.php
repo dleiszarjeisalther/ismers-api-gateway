@@ -85,10 +85,12 @@ final class GatewayTest extends TestCase
     {
         $info = $this->call('GET', '/discovery', 200);
         self::assertSame(['/health', '/discovery', '/v1/metrics/catalog'], $info['public_routes']);
-        self::assertSame(['core2', 'bias'], array_keys(array_filter($info['subsystems'], fn ($s) => $s['enabled'])));
+        self::assertSame(['bias'], array_keys(array_filter($info['subsystems'], fn ($s) => $s['enabled'])));
         self::assertCount(10, $info['subsystems']);
-        self::assertCount(10, $info['protected_routes']);
-        self::assertSame(self::ATTENDANCE_SCOPE, $info['contracts']['GET ' . self::ATTENDANCE]['scope']);
+        self::assertCount(8, $info['protected_routes']);
+        self::assertArrayNotHasKey('GET ' . self::ATTENDANCE, $info['contracts']);
+        $this->call('GET', self::WORKFORCE, 404);
+        $this->call('GET', self::ATTENDANCE, 404);
         self::assertSame(['X-Source-Module'], $info['contracts']['POST /v1/bias/ingest']['optional_headers']);
         self::assertStringNotContainsString('core2.test:9012', json_encode($info));
         foreach ($info['protected_routes'] as $key) {
@@ -115,11 +117,11 @@ final class GatewayTest extends TestCase
         $db = $this->createStub(PDO::class);
         $db->method('prepare')->willReturn($statement);
         $_POST = ['grant_type' => 'client_credentials', 'client_id' => 'test-client', 'client_secret' => $secret,
-            'audience' => 'core2', 'scope' => self::WORKFORCE_SCOPE];
+            'audience' => 'bias', 'scope' => self::READ];
         $result = $this->call('POST', '/oauth/token', 200, $db);
-        self::assertSame('test-client', $this->tokens->verify($result['access_token'], 'core2', self::WORKFORCE_SCOPE)['sub']);
+        self::assertSame('test-client', $this->tokens->verify($result['access_token'], 'bias', self::READ)['sub']);
         foreach ([
-            ['core2', self::READ], ['core2', self::WORKFORCE_SCOPE . ' ' . self::READ],
+            ['core2', self::WORKFORCE_SCOPE], ['core2', self::WORKFORCE_SCOPE . ' ' . self::READ],
             ['core1', 'core1:staged:read'], ['core2', self::ATTENDANCE_SCOPE],
         ] as [$audience, $scope]) {
             $_POST['audience'] = $audience;
@@ -133,43 +135,8 @@ final class GatewayTest extends TestCase
     public function testWrongAudienceAndScopeNeverReachProvider(): void
     {
         $this->authorize('bias', self::READ);
-        $this->call('GET', self::WORKFORCE, 403);
-        $this->authorize('core2', self::ATTENDANCE_SCOPE);
-        $this->call('GET', self::WORKFORCE, 403);
-        $this->authorize('bias', self::READ);
         $this->call('POST', '/v1/bias/ingest', 403);
         self::assertSame([], $this->requests);
-    }
-
-    public function testHerdKeepsFixedRouteAndForwardsCursorAndDateFilters(): void
-    {
-        $this->authorize('core2', self::ATTENDANCE_SCOPE);
-        $filters = ['cursor' => 'a+/=', 'limit' => '100', 'start_date' => '2026-06-01', 'end_date' => '2026-08-29'];
-        $_GET = $filters + ['route' => 'ignore', 'status' => 'ignore', 'client_secret' => 'ignore'];
-        $this->response = [200, '{"data":[],"next_cursor":"offset-2","count":0}'];
-        self::assertSame('offset-2', $this->call('GET', self::ATTENDANCE, 200)['next_cursor']);
-        [$method, $url, $headers] = $this->requests[0];
-        self::assertSame('GET', $method);
-        self::assertStringStartsWith('http://core2.test:9012/api/index.php?', $url);
-        parse_str(parse_url($url, PHP_URL_QUERY), $query);
-        self::assertSame(['route' => 'v1/integration/bi/attendance-summary'] + $filters, $query);
-        self::assertContains('Authorization: ' . $_SERVER['HTTP_AUTHORIZATION'], $headers);
-    }
-
-    public function testProductionUsesCleanPathsAndRejectsHttpEvenForCore2(): void
-    {
-        $this->authorize('core2', self::WORKFORCE_SCOPE);
-        putenv('APP_ENV=production');
-        $this->call('GET', self::WORKFORCE, 503);
-        putenv('APP_ENV=local');
-        putenv('CORE2_API_BASE_URL=http://other.test');
-        $this->call('GET', self::WORKFORCE, 503);
-        putenv('APP_ENV=production');
-        putenv('CORE2_API_BASE_URL=https://core2.example.test');
-        $_GET = ['start_date' => 'ignore', 'limit' => '1'];
-        $this->call('GET', self::WORKFORCE, 200);
-        self::assertCount(1, $this->requests);
-        self::assertSame('https://core2.example.test/api/v1/integration/bi/workforce-summary?limit=1', $this->requests[0][1]);
     }
 
     public static function readFilters(): array
@@ -226,7 +193,7 @@ final class GatewayTest extends TestCase
         $info = $registry->discovery();
         self::assertContains('/v1/bias/example', $info['public_routes']);
         self::assertSame('public', $info['contracts']['GET /v1/bias/example']['access']);
-        self::assertSame('protected', $info['contracts']['GET ' . self::WORKFORCE]['access']);
+        self::assertSame('protected', $info['contracts']['GET /v1/bias/summary']['access']);
         $_GET = ['limit' => '5', 'draft' => '1'];
         $_SERVER['HTTP_AUTHORIZATION'] = 'Bearer ignored';
         $_SERVER['HTTP_X_SOURCE_MODULE'] = 'MOD-01';
@@ -292,7 +259,7 @@ final class GatewayTest extends TestCase
     public static function errorCases(): array
     {
         return [
-            [422, '{"error":{"code":"validation_error","message":"private"}}', 422, 'validation_error'],
+            [422, '{"error":{"code":"validation_error","message":"private"}}', 422, 'upstream_rejected'],
             [409, '{"error":{"code":"KPI_INACTIVE","message":"private"}}', 409, 'KPI_INACTIVE'],
             [401, '<html>private</html>', 401, 'upstream_rejected'],
             [429, '{"error":{"code":"private"}}', 429, 'upstream_rejected'],
@@ -310,30 +277,22 @@ final class GatewayTest extends TestCase
             $this->authorize('bias', self::WRITE);
             $result = $this->call('POST', '/v1/bias/ingest', $expected);
         } else {
-            $this->authorize('core2', self::ATTENDANCE_SCOPE);
-            $result = $this->call('GET', self::ATTENDANCE, $expected);
+            $this->authorize('bias', self::READ);
+            $result = $this->call('GET', '/v1/bias/summary', $expected);
         }
         self::assertSame($code, $result['error']['code']);
         self::assertStringNotContainsString('private', json_encode($result));
-    }
-
-    public function testCore2ValidationIncludesTheCorrectableParameter(): void
-    {
-        $this->authorize('core2', self::WORKFORCE_SCOPE);
-        $this->response = [422, '{"error":{"code":"validation_error","message":"limit must be between 1 and 100."}}'];
-        $result = $this->call('GET', self::WORKFORCE, 422);
-        self::assertSame('limit must be between 1 and 100.', $result['error']['message']);
     }
 
     public function testPreflightRequiresExactAllowedOrigin(): void
     {
         foreach (['https://unlisted.example.test', '*'] as $origin) {
             $_SERVER['HTTP_ORIGIN'] = $origin;
-            $this->call('OPTIONS', self::WORKFORCE, 403);
+            $this->call('OPTIONS', '/v1/bias/summary', 403);
         }
         $_SERVER['HTTP_ORIGIN'] = 'https://portal.example.test';
-        $this->call('OPTIONS', self::WORKFORCE, 204);
-        $this->call('GET', self::WORKFORCE, 401);
+        $this->call('OPTIONS', '/v1/bias/summary', 204);
+        $this->call('GET', '/v1/bias/summary', 401);
         self::assertSame([], $this->requests);
     }
 
@@ -372,10 +331,10 @@ final class GatewayTest extends TestCase
             $callWithLimiter('POST', '/oauth/token', 400);
 
             // Protected routes limit per verified client_id (sub).
-            $this->authorize('core2', self::WORKFORCE_SCOPE);
-            $callWithLimiter('GET', self::WORKFORCE, 200);
-            $callWithLimiter('GET', self::WORKFORCE, 200);
-            $apiBlocked = $callWithLimiter('GET', self::WORKFORCE, 429);
+            $this->authorize('bias', self::READ);
+            $callWithLimiter('GET', '/v1/bias/summary', 200);
+            $callWithLimiter('GET', '/v1/bias/summary', 200);
+            $apiBlocked = $callWithLimiter('GET', '/v1/bias/summary', 429);
             self::assertSame('rate_limit_exceeded', $apiBlocked['error']['code']);
         } finally {
             foreach (glob($dir . DIRECTORY_SEPARATOR . '*.json') ?: [] as $file) {

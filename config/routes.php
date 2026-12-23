@@ -8,14 +8,6 @@ return [
         'audience' => 'bias', 'access' => 'public', 'scope' => null,
         'upstream' => '/api/v1/public/metrics', 'query' => ['domain'],
     ],
-    'GET /v1/core2/integrations/bi/workforce-summary' => [
-        'audience' => 'core2', 'scope' => 'core2:workforce-summary:read',
-        'upstream' => '/api/v1/integration/bi/workforce-summary', 'query' => ['cursor', 'limit'],
-    ],
-    'GET /v1/core2/integrations/bi/attendance-summary' => [
-        'audience' => 'core2', 'scope' => 'core2:attendance-summary:read',
-        'upstream' => '/api/v1/integration/bi/attendance-summary', 'query' => ['cursor', 'limit', 'start_date', 'end_date'],
-    ],
     'GET /v1/bias/summary' => [
         'audience' => 'bias', 'scope' => 'bias:analytics:read',
         'upstream' => '/api/v1/public/summary', 'query' => [],

@@ -4,7 +4,7 @@ declare(strict_types=1);
 $domain = getenv('SUBSYSTEM_BASE_DOMAIN') ?: 'greatsolomonmpservices.com';
 $hosts = [
     'core1' => ['enabled' => false, 'requires_owner_security' => true],
-    'core2' => ['enabled' => true, 'requires_owner_security' => false],
+    'core2' => ['enabled' => false, 'requires_owner_security' => true],
     'edcb' => ['enabled' => false, 'requires_owner_security' => true],
     'core4' => ['enabled' => false, 'requires_owner_security' => true],
     'fm' => ['enabled' => false, 'requires_owner_security' => true],

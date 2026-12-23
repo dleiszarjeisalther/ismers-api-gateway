@@ -23,13 +23,11 @@ Provider teams can copy `gateway/TEAM_INTEGRATION_PROMPT.md` from the shared `is
 
 | Gateway method and path | Audience | Required scope |
 | --- | --- | --- |
-| `GET /v1/core2/integrations/bi/workforce-summary` | `core2` | `core2:workforce-summary:read` |
-| `GET /v1/core2/integrations/bi/attendance-summary` | `core2` | `core2:attendance-summary:read` |
 | `GET /v1/bias/summary`, `/v1/bias/kpis`, `/v1/bias/kpis/history` | `bias` | `bias:analytics:read` |
 | `GET /v1/bias/forecasts`, `/v1/bias/alerts`, `/v1/bias/reports/statutory` | `bias` | `bias:analytics:read` |
 | `POST /v1/bias/ingest`, `/v1/bias/ingest/batch` | `bias` | `bias:ingest:write` |
 
-[config/routes.php](config/routes.php) defines the exact methods, destinations, scopes and query keys used for discovery, authorization and forwarding. [config/subsystems.php](config/subsystems.php) lists all ten providers. Only Core2 and BIAS have active inbound routes. A team with staged inbound routes can still receive approved credentials to call an active provider.
+[config/routes.php](config/routes.php) defines the exact methods, destinations, scopes and query keys used for discovery, authorization and forwarding. [config/subsystems.php](config/subsystems.php) lists all ten providers. Only BIAS has active inbound routes; Core 2 is staged pending its team’s confirmation. A team with staged inbound routes can still receive approved credentials to call an active provider.
 
 ## Local setup
 
@@ -57,17 +55,9 @@ Provider teams can copy `gateway/TEAM_INTEGRATION_PROMPT.md` from the shared `is
 
    The first Compose database initialization loads [database/schema.sql](database/schema.sql). A successful health check alone does not establish token issuance or provider connectivity.
 
-5. Provision an approved client once. This example grants BIAS access to both Core2 aggregates. Run it in a private terminal. Store the one-time secret immediately in the client backend's secret store. Never copy it into a team prompt or commit it.
-
-   ```powershell
-   docker compose exec gateway php bin/gateway-client.php create bias-core2-reader core2 'core2:workforce-summary:read,core2:attendance-summary:read'
-   ```
-
-6. Configure the BIAS server as the client with the gateway base URL, ID and secret. Use one scope per source. Core2 validates the forwarded token with `HRIS_GATEWAY_JWT_PUBLIC_KEY_FILE` and `HRIS_GATEWAY_JWT_ISSUER`. Use `limit` from 1 to 100 and follow every `next_cursor`. Attendance accepts up to 90 days inclusive per window.
+5. Provision service clients only for approved active routes and configure credentials in the client backend.
 
 ### Local upstream routing
-
-Compose maps `core2.test` and `ismers-bi.test` to the host. Verify that the configured names match the services on your machine. The only HTTP exception is `APP_ENV=local` with the Core2 destination at `core2.test`. Herd uses `/api/index.php?route=...` for Core2. The gateway adds filters to that fixed route. Production uses the clean `/api/v1/integration/bi/...` paths.
 
 BIAS uses `https://ismers-bi.test` in the local example. The PHP runtime making the request must trust the local certificate issuer, including inside a container. Set PHP's `curl.cainfo` or install the development CA in the test runtime if needed. Keep certificate and hostname verification enabled. Check existing environment files before testing so local tokens and writes stay in the test environment.
 
@@ -114,7 +104,7 @@ Review provider tests for publication filters, pagination and an explicit field 
 
 1. Use the shared `gateway/GATEWAY_MAINTAINER_PROMPT.md` to review the provider's handoff and proposed `teamNN/gateway-routes.json`. Compare the exact method and path against the registry even if no request file exists. Never import submissions at runtime or infer removal from absence. Check approved client IDs, minimum fields, limits and direct-provider authorization tests. Keep an unverified provider staged.
 2. Configure the server-side `<AUDIENCE>_API_BASE_URL` and verify its certificate. Never accept a target URL, host or route override from a client.
-3. In an isolated test environment add the approved entry to [config/routes.php](config/routes.php). Include the exact method and path, provider audience, provider-prefixed scope, fixed upstream path and query allowlist. Use the Core2 entries as examples. Follow the access rules below. The current transport supports GET and JSON POST. Review other methods and headers separately.
+3. In an isolated test environment add the approved entry to [config/routes.php](config/routes.php). Include the exact method and path, provider audience, provider-prefixed scope, fixed upstream path and query allowlist. Use the existing BIAS entries as examples. Follow the access rules below. The current transport supports GET and JSON POST. Review other methods and headers separately.
 4. Activation and grants require separate approval outside the route review. Enable the reviewed provider in [config/subsystems.php](config/subsystems.php) only after confirming the protection of **every** registered route for that provider. Both `enabled=true` and `requires_owner_security=false` are required. Provision only approved test grants.
 5. Update the route tests, shared gateway contract and team documentation. Confirm discovery, token issuance, valid requests, rejected requests, pagination, field minimization and the consuming feature. Record the evidence before production rollout.
 6. To roll back a single operation, remove its mapping and revoke affected grants. To disable an entire provider, stage the host again. Review any unexpired tokens with the provider owner.
